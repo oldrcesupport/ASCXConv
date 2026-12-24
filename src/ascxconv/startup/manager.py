@@ -86,7 +86,8 @@ def profile_change(path, hook, *, windows_ps=False):
                 prefix += newline
             after = prefix + suffix
     elif hook:
-        after = contents + (newline if contents else "") + section
+        separator = "\r\n" if contents.endswith("\r") and newline == "\n" else newline
+        after = contents + (separator if contents else "") + section
     else:
         after = contents
     after = bom + after

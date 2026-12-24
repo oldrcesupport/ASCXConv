@@ -397,3 +397,12 @@ def test_cache_rollback_continues_after_unreadable_file(tmp_path, monkeypatch):
         raise OSError("later failure")
     assert first.read_bytes() == b"old first"
     assert read(second) == b"new"
+
+
+@pytest.mark.parametrize("original", [b"echo READY\r", b"one\r\ntwo\r", b"one\ntwo\r"])
+def test_profile_roundtrip_with_trailing_bare_carriage_return(tmp_path, original):
+    path = tmp_path / "profile"
+    path.write_bytes(original)
+    update_profile(profile_change(path, "# hook"), True, report=False)
+    update_profile(profile_change(path, None), True, report=False)
+    assert path.read_bytes() == original

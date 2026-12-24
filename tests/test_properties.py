@@ -66,3 +66,16 @@ def test_svg_xml_text_is_escaped_or_rejected(text):
     elif text != " ":
         node = next(item for item in element.iter() if item.tag.endswith("text"))
         assert node.text == text or (not text and node.text is None)
+
+
+@settings(max_examples=70, deadline=None)
+@given(st.binary(max_size=96))
+def test_unix_profile_byte_roundtrip(data):
+    if data.startswith((b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff")):
+        return
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "shellrc"
+        path.write_bytes(data)
+        update_profile(profile_change(path, "# hook"), True, report=False)
+        update_profile(profile_change(path, None), True, report=False)
+        assert path.read_bytes() == data
