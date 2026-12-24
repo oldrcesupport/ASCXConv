@@ -131,10 +131,11 @@ def raster(drawing, bg, ink, cell_aspect=0.5, font_file=None):
         for x, cell in enumerate(row):
             pos = x * cell_width, y * cell_height
             base, front = cell.bg or bg, cell.fg or ink
-            draw.rectangle(
-                (*pos, pos[0] + cell_width - 1, pos[1] + cell_height - 1), fill=base
-            )
             if cell.char == " ":
+                draw.rectangle(
+                    (*pos, pos[0] + cell_width - 1, pos[1] + cell_height - 1),
+                    fill=base,
+                )
                 continue
             coverage = mask_for(cell.char)
             if coverage is not None:

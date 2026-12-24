@@ -360,3 +360,36 @@ def test_batch_accepts_pillow_jpeg_extensions(tmp_path):
     explicit = tmp_path / "explicit"
     assert main(["batch", str(source / "a.jfif"), "--output-dir", str(explicit)]) == 0
     assert (explicit / "a.png").exists()
+
+
+def test_png_vector_cells_keep_backgrounds_without_redundant_draw():
+    from ascxconv.export import raster
+
+    red = (255, 0, 0)
+    blue = (0, 0, 255)
+    green = (0, 255, 0)
+    image = raster(
+        [[Cell("█", red, blue), Cell("▘", red, blue), Cell(" ", bg=green)]],
+        (0, 0, 0),
+        (255, 255, 255),
+    )
+    assert image.size == (24, 16)
+    for pos, color in [
+        ((0, 0), red),
+        ((7, 15), red),
+        ((8, 0), red),
+        ((15, 15), blue),
+        ((16, 0), green),
+        ((23, 15), green),
+    ]:
+        assert image.getpixel(pos) == color
+
+
+def test_batch_prints_unicode_filenames_readably(tmp_path, capsys):
+    source = tmp_path / "سلام.png"
+    Image.new("RGB", (8, 8)).save(source)
+    assert (
+        main(["batch", str(source), "--output-dir", str(tmp_path / "out"), "--dry-run"])
+        == 0
+    )
+    assert "سلام.png" in capsys.readouterr().out
