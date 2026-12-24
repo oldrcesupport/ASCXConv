@@ -8,6 +8,7 @@ from hypothesis import strategies as st
 
 from ascxconv.render import Cell
 from ascxconv.render.ansi import serialize, validate
+from ascxconv.render.glyphs import QUADRANTS
 from ascxconv.startup.manager import profile_change, update_profile
 
 
@@ -60,6 +61,8 @@ def test_svg_xml_text_is_escaped_or_rejected(text):
         assert "invalid in XML" in str(exc)
         return
     element = ET.fromstring(output)
-    if text != " ":
+    if len(text) == 1 and (text in QUADRANTS[1:] or text == "▎"):
+        assert sum(item.tag.endswith("rect") for item in element.iter()) >= 2
+    elif text != " ":
         node = next(item for item in element.iter() if item.tag.endswith("text"))
         assert node.text == text or (not text and node.text is None)
