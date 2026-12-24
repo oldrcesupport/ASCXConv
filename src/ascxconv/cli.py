@@ -371,21 +371,32 @@ def batch_convert(args):
                 raise ValueError(f"Batch input would be overwritten: {file}")
             if args.png_font is not None and args.png_font.resolve() == output:
                 raise ValueError(f"Batch output would overwrite PNG font: {output}")
-            if output.exists() and not args.force:
+            if output.exists() and not args.force and not args.continue_on_error:
                 raise FileExistsError(f"Batch output exists (use --force): {output}")
             planned.append((file, output))
     planned.sort(key=lambda item: (str(item[1]).casefold(), str(item[0])))
     sources = {source.resolve() for source, _ in planned}
+    blocked = []
+    if not args.force and args.continue_on_error:
+        remaining = []
+        for job in planned:
+            (blocked if job[1].exists() else remaining).append(job)
+        planned = remaining
     for _, output in planned:
         if output.resolve() in sources:
             raise ValueError(f"Batch output would overwrite another input: {output}")
-    if not planned:
+    if not planned and not blocked:
         raise ValueError("No supported images found")
+    for source, output in blocked:
+        print(
+            f"ascx batch: {str(source)!a}: Batch output exists (use --force): {str(output)!a}",
+            file=sys.stderr,
+        )
     for source, output in planned:
         print(f"{str(source)!a} -> {str(output)!a}")
     if args.dry_run:
         print(f"Dry run: {len(planned)} image(s), no files written")
-        return 0
+        return int(bool(blocked))
 
     def process(source, output):
         import copy
@@ -395,6 +406,8 @@ def batch_convert(args):
         job.output = output
         if not output.parent.resolve().is_relative_to(target_dir):
             raise ValueError(f"Batch output escapes output directory: {output}")
+        if output.exists() and not args.force:
+            raise FileExistsError(f"Batch output exists (use --force): {output}")
         output.parent.mkdir(parents=True, exist_ok=True)
         convert(job)
 
@@ -446,7 +459,8 @@ def batch_convert(args):
                 for _ in done:
                     submit_next()
     print(
-        f"Batch: {completed - len(failures)} succeeded, {len(failures)} failed"
+        f"Batch: {completed - len(failures)} succeeded, "
+        f"{len(failures) + len(blocked)} failed"
         + (
             f", {len(planned) - completed} not attempted"
             if completed < len(planned)
@@ -454,7 +468,7 @@ def batch_convert(args):
         ),
         file=sys.stderr,
     )
-    return int(bool(failures))
+    return int(bool(failures or blocked))
 
 
 def check_output_path(args):

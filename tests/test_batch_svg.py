@@ -327,3 +327,19 @@ def test_batch_detects_aliased_output_directories(tmp_path):
         == 1
     )
     assert not (out / "sub" / "a.png").exists()
+
+
+def test_batch_continue_on_existing_output(tmp_path, capsys):
+    source = tmp_path / "images"
+    source.mkdir()
+    for name in ("a", "b"):
+        Image.new("RGB", (8, 8)).save(source / f"{name}.png")
+    output = tmp_path / "out"
+    output.mkdir()
+    existing = output / "a.svg"
+    existing.write_bytes(b"original")
+    args = ["batch", str(source), "--output-dir", str(output), "--format", "svg"]
+    assert main([*args, "--continue-on-error"]) == 1
+    assert existing.read_bytes() == b"original"
+    assert (output / "b.svg").exists()
+    assert "1 succeeded, 1 failed" in capsys.readouterr().err
