@@ -269,3 +269,18 @@ def test_batch_dry_run_validates_render_options(tmp_path):
         == 1
     )
     assert not output.exists()
+
+
+def test_batch_escapes_untrusted_filenames(tmp_path, capsys):
+    source = tmp_path / "unsafe\x1b[2J.png"
+    Image.new("RGB", (8, 8)).save(source)
+    output = tmp_path / "out"
+    assert main(["batch", str(source), "--output-dir", str(output), "--dry-run"]) == 0
+    out = capsys.readouterr()
+    assert "\x1b" not in out.out + out.err
+    assert "\\x1b" in out.out
+    source.write_bytes(b"not an image")
+    assert main(["batch", str(source), "--output-dir", str(output)]) == 1
+    out = capsys.readouterr()
+    assert "\x1b" not in out.out + out.err
+    assert "\\x1b" in out.err
