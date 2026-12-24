@@ -1,4 +1,6 @@
+import io
 import os
+import sys
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -393,3 +395,31 @@ def test_batch_prints_unicode_filenames_readably(tmp_path, capsys):
         == 0
     )
     assert "سلام.png" in capsys.readouterr().out
+
+
+def test_batch_escapes_filenames_for_ascii_output(tmp_path, monkeypatch):
+    source = tmp_path / "سلام.png"
+    Image.new("RGB", (8, 8)).save(source)
+    stdout_bytes = io.BytesIO()
+    stderr_bytes = io.BytesIO()
+    stdout = io.TextIOWrapper(stdout_bytes, encoding="ascii", errors="strict")
+    stderr = io.TextIOWrapper(stderr_bytes, encoding="ascii", errors="strict")
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "stdout", stdout)
+        patch.setattr(sys, "stderr", stderr)
+        result = main(["batch", str(source), "--output-dir", str(tmp_path / "out")])
+        stdout.flush()
+        stderr.flush()
+    assert result == 0
+    assert (tmp_path / "out" / "سلام.png").exists()
+    assert b"\\u0633" in stdout_bytes.getvalue()
+    source.write_bytes(b"invalid")
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "stdout", stdout)
+        patch.setattr(sys, "stderr", stderr)
+        result = main(
+            ["batch", str(source), "--output-dir", str(tmp_path / "out"), "--force"]
+        )
+        stderr.flush()
+    assert result == 1
+    assert b"\\u0633" in stderr_bytes.getvalue()

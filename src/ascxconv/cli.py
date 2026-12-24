@@ -317,6 +317,11 @@ def convert(args):
         sys.stdout.write(serialize(drawing, color))
 
 
+def _print_safe(message, stream):
+    encoding = stream.encoding or "utf-8"
+    print(message.encode(encoding, "backslashreplace").decode(encoding), file=stream)
+
+
 def batch_convert(args):
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
@@ -393,12 +398,12 @@ def batch_convert(args):
     if not planned and not blocked:
         raise ValueError("No supported images found")
     for source, output in blocked:
-        print(
+        _print_safe(
             f"ascx batch: {str(source)!r}: Batch output exists (use --force): {str(output)!r}",
-            file=sys.stderr,
+            sys.stderr,
         )
     for source, output in planned:
-        print(f"{str(source)!r} -> {str(output)!r}")
+        _print_safe(f"{str(source)!r} -> {str(output)!r}", sys.stdout)
     if args.dry_run:
         print(f"Dry run: {len(planned)} image(s), no files written")
         return int(bool(blocked))
@@ -426,7 +431,7 @@ def batch_convert(args):
             future.result()
         except (OSError, ValueError) as exc:
             failures.append((source, exc))
-            print(f"ascx batch: {str(source)!r}: {str(exc)!r}", file=sys.stderr)
+            _print_safe(f"ascx batch: {str(source)!r}: {str(exc)!r}", sys.stderr)
 
     if args.workers == 1:
         for source, output in planned:
@@ -436,7 +441,7 @@ def batch_convert(args):
             except (OSError, ValueError) as exc:
                 completed += 1
                 failures.append((source, exc))
-                print(f"ascx batch: {str(source)!r}: {str(exc)!r}", file=sys.stderr)
+                _print_safe(f"ascx batch: {str(source)!r}: {str(exc)!r}", sys.stderr)
                 if not args.continue_on_error:
                     break
     else:
@@ -565,7 +570,7 @@ def main(argv=None):
             pass
         return 1
     except (OSError, ValueError) as exc:
-        print(f"ascx: {str(exc)!r}", file=sys.stderr)
+        _print_safe(f"ascx: {str(exc)!r}", sys.stderr)
         return 1
     except (EOFError, KeyboardInterrupt):
         return 130
