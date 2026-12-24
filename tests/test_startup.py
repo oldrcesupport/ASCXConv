@@ -373,3 +373,27 @@ def test_autorun_compensates_later_failure(tmp_path, monkeypatch, installed):
         assert state["installed"] is not installed
         raise OSError("later failure")
     assert state["installed"] is installed
+
+
+def test_cache_rollback_continues_after_unreadable_file(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    first = cache / "first.ansi"
+    second = cache / "second.ansi"
+    first.write_bytes(b"old first")
+    second.write_bytes(b"old second")
+    read = type(second).read_bytes
+
+    def unreadable(path):
+        if path == second:
+            raise PermissionError("cannot read")
+        return read(path)
+
+    with (
+        pytest.raises(OSError, match="Could not restore.*second.ansi"),
+        update_cache(cache, {"first.ansi": b"new", "second.ansi": b"new"}),
+    ):
+        monkeypatch.setattr(type(second), "read_bytes", unreadable)
+        raise OSError("later failure")
+    assert first.read_bytes() == b"old first"
+    assert read(second) == b"new"

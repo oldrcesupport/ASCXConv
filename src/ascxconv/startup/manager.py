@@ -352,10 +352,10 @@ def update_cache(cache, files):
         failed = []
         for path, (previous, written) in reversed(changed.items()):
             try:
-                current = path.read_bytes()
-            except FileNotFoundError:
-                current = None
-            try:
+                try:
+                    current = path.read_bytes()
+                except FileNotFoundError:
+                    current = None
                 if current != written:
                     raise OSError("changed by another process")
                 if previous is None:
