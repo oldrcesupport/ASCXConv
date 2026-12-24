@@ -320,6 +320,8 @@ def convert(args):
 def batch_convert(args):
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
+    from PIL import Image
+
     from .colors import background
     from .geometry import validate_bounds
     from .image import FORMATS as IMAGE_FORMATS
@@ -332,8 +334,11 @@ def batch_convert(args):
         raise ValueError("--workers must be between 1 and 16")
     if not args.output_dir.is_dir() and args.output_dir.exists():
         raise ValueError("--output-dir must be a directory")
-    suffixes = {"." + name.lower() for name in IMAGE_FORMATS}
-    suffixes.update({".jpg", ".jpeg", ".tif", ".tiff"})
+    suffixes = {
+        suffix.lower()
+        for suffix, image_format in Image.registered_extensions().items()
+        if image_format in IMAGE_FORMATS
+    }
     target_dir = args.output_dir.resolve()
     planned = []
     targets = set()

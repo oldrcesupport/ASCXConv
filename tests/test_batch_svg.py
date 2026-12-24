@@ -343,3 +343,16 @@ def test_batch_continue_on_existing_output(tmp_path, capsys):
     assert existing.read_bytes() == b"original"
     assert (output / "b.svg").exists()
     assert "1 succeeded, 1 failed" in capsys.readouterr().err
+
+
+def test_batch_accepts_pillow_jpeg_extensions(tmp_path):
+    source = tmp_path / "images"
+    source.mkdir()
+    for name in ("a.jfif", "b.jpe"):
+        Image.new("RGB", (8, 8), "red").save(source / name, format="JPEG")
+    output = tmp_path / "out"
+    assert main(["batch", str(source), "--output-dir", str(output)]) == 0
+    assert {path.name for path in output.iterdir()} == {"a.png", "b.png"}
+    explicit = tmp_path / "explicit"
+    assert main(["batch", str(source / "a.jfif"), "--output-dir", str(explicit)]) == 0
+    assert (explicit / "a.png").exists()
