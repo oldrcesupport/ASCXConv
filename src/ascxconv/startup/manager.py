@@ -3,7 +3,7 @@ import locale
 import os
 import re
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -60,7 +60,10 @@ def profile_change(path, hook, *, windows_ps=False):
     )
     if encoding == "utf-32":
         encoding = "utf-32-le" if original.startswith(b"\xff\xfe") else "utf-32-be"
-    before = original.decode(encoding, errors)
+    try:
+        before = original.decode(encoding, errors)
+    except UnicodeError as exc:
+        raise ValueError(f"Cannot decode shell profile {path}: {exc}") from exc
     bom = "\ufeff" if before.startswith("\ufeff") else ""
     contents = before.removeprefix(bom)
     matches = list(BLOCK.finditer(contents))
@@ -180,6 +183,10 @@ def preview(args):
     from ..render.ansi import serialize
     from ..terminal import bounds, color_mode, unicode_output, virtual_terminal
 
+    if getattr(args, "png_font", None) and (
+        not args.output or args.output.suffix.lower() != ".png"
+    ):
+        raise ValueError("--png-font requires PNG output")
     if args.output:
         check_output_path(args)
     bg, image = artwork_source(args)
@@ -227,6 +234,7 @@ def preview(args):
                 color,
                 cell_aspect=args.cell_aspect,
                 force=args.force,
+                font_file=getattr(args, "png_font", None),
             )
         else:
             sys.stdout.write(serialize(art, color))
@@ -244,7 +252,61 @@ def fragment_change(path, data, install, apply):
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(path, data, overwrite=False)
     elif not install and existing is not None:
+        if path.read_bytes() != existing:
+            raise ValueError("Windows Terminal fragment changed after planning; retry")
         path.unlink()
+
+
+@contextmanager
+def reversible_fragment(path, data, install):
+    """Compensate a fragment edit if a later startup operation fails."""
+    try:
+        original = path.read_bytes()
+    except FileNotFoundError:
+        original = None
+    fragment_change(path, data, install, True)
+    try:
+        yield
+    except BaseException as exc:
+        expected = data if install else None
+        if original != expected:
+            try:
+                try:
+                    current = path.read_bytes()
+                except FileNotFoundError:
+                    current = None
+                if current != expected:
+                    raise OSError("fragment changed since installation")
+                if original is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    atomic_write(path, original, overwrite=expected is not None)
+            except OSError as recovery:
+                raise OSError(
+                    f"{exc}. Could not restore Windows Terminal fragment {path}; "
+                    "inspect manually"
+                ) from recovery
+        raise
+
+
+@contextmanager
+def reversible_autorun(script, install):
+    """Only reverse an AutoRun edit while ASCXConv still owns its value."""
+    from . import windows
+
+    was_installed = windows.owns_autorun(script)
+    windows.autorun(script, install=install, apply=True)
+    try:
+        yield
+    except BaseException as exc:
+        try:
+            if was_installed != install:
+                windows.autorun(script, install=not install, apply=True)
+        except (OSError, ValueError) as recovery:
+            raise OSError(
+                f"{exc}. Could not restore CMD AutoRun; inspect it manually"
+            ) from recovery
+        raise
 
 
 def fragment_contents(shell, cache):
@@ -263,32 +325,49 @@ def fragment_contents(shell, cache):
 
 @contextmanager
 def update_cache(cache, files):
-    cache.mkdir(parents=True, exist_ok=True)
+    """Restore our cache edits on failure, unless a different writer changed them."""
     changed = {}
+
+    def replace(name, data):
+        path = cache / name
+        try:
+            previous = path.read_bytes()
+        except FileNotFoundError:
+            previous = None
+        if previous == data:
+            return
+        if data is None:
+            path.unlink(missing_ok=True)
+        else:
+            atomic_write(path, data, overwrite=previous is not None)
+        changed[path] = (previous, data)
+
     try:
+        if files:
+            cache.mkdir(parents=True, exist_ok=True)
         for name, data in files.items():
-            path = cache / name
-            try:
-                previous = path.read_bytes()
-            except FileNotFoundError:
-                previous = None
-            if previous != data:
-                atomic_write(path, data, overwrite=previous is not None)
-                changed[path] = previous
-        yield
+            replace(name, data)
+        yield replace
     except BaseException as exc:
         failed = []
-        for path, data in reversed(changed.items()):
+        for path, (previous, written) in reversed(changed.items()):
             try:
-                if data is None:
+                current = path.read_bytes()
+            except FileNotFoundError:
+                current = None
+            try:
+                if current != written:
+                    raise OSError("changed by another process")
+                if previous is None:
                     path.unlink(missing_ok=True)
                 else:
-                    atomic_write(path, data)
+                    atomic_write(path, previous, overwrite=written is not None)
             except OSError:
                 failed.append(path.name)
         if failed:
             raise OSError(
-                f"{exc}. Could not restore these cached files: {', '.join(failed)}"
+                f"{exc}. Could not restore these cached files (inspect manually): "
+                + ", ".join(failed)
             ) from exc
         raise
 
@@ -461,19 +540,19 @@ def change_startup(args, cache):
         print("Dry run. Repeat with --apply to make these changes.")
         return
     remove_cache = not install
-    with update_cache(cache, files) if install else nullcontext():
+    with update_cache(cache, files) as replace, ExitStack() as changes:
         if args.autorun:
-            windows.autorun(script, install=install, apply=True)
+            changes.enter_context(reversible_autorun(script, install))
             remove_cache &= not fragment.exists()
         if expected is not None:
-            fragment_change(fragment, expected, install, True)
+            changes.enter_context(reversible_fragment(fragment, expected, install))
             if args.shell == "cmd" and not install:
                 remove_cache &= not windows.owns_autorun(script)
+        if remove_cache:
+            for name in names:
+                replace(name, None)
         if change is not None:
             update_profile(change, True, report=False)
-    if remove_cache:
-        for name in names:
-            (cache / name).unlink(missing_ok=True)
     if install and expected is not None:
         name = (
             "ASCXConv CMD" if args.shell == "cmd" else "ASCXConv " + TITLES[args.shell]

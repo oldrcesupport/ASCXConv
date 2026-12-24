@@ -1,0 +1,271 @@
+import xml.etree.ElementTree as ET
+
+import pytest
+from PIL import Image
+
+from ascxconv.cli import main
+from ascxconv.export import svg
+from ascxconv.render import Cell
+
+
+def test_svg_is_standalone_and_escaped(tmp_path):
+    data = svg(
+        [[Cell('<&"', (255, 0, 0), (1, 2, 3)), Cell("سلام")]],
+        (0, 0, 0),
+        (255, 255, 255),
+        0.5,
+    )
+    root = ET.fromstring(data)
+    assert root.tag.endswith("svg")
+    assert root.attrib["width"] == "16"
+    assert [item.text for item in root.iter() if item.tag.endswith("text")] == [
+        '<&"',
+        "سلام",
+    ]
+    assert "<script" not in data
+    assert "&lt;&amp;&quot;" in data
+    with pytest.raises(ValueError, match="invalid in XML"):
+        svg([[Cell("\x00")]], (0, 0, 0), (255, 255, 255), 0.5)
+
+
+@pytest.mark.parametrize("format", ["svg", "png", "ansi", "html", "txt"])
+def test_batch_matches_single_file(tmp_path, format):
+    source = tmp_path / "input"
+    source.mkdir()
+    Image.new("RGB", (12, 12), "blue").save(source / "one.png")
+    destination = tmp_path / "out"
+    assert (
+        main(
+            [
+                "batch",
+                str(source),
+                "--output-dir",
+                str(destination),
+                "--format",
+                format,
+                "--width",
+                "12",
+            ]
+        )
+        == 0
+    )
+    standalone = tmp_path / ("single." + format)
+    assert (
+        main(
+            ["convert", str(source / "one.png"), "-o", str(standalone), "--width", "12"]
+        )
+        == 0
+    )
+    assert (destination / ("one." + format)).read_bytes() == standalone.read_bytes()
+
+
+def test_batch_dry_run_and_collisions(tmp_path):
+    Image.new("RGB", (8, 8)).save(tmp_path / "x.png")
+    Image.new("RGB", (8, 8)).save(tmp_path / "x.jpg")
+    out = tmp_path / "out"
+    assert main(["batch", str(tmp_path), "--output-dir", str(out), "--dry-run"]) == 1
+    assert not out.exists()
+    assert (
+        main(["batch", str(tmp_path / "x.png"), "--output-dir", str(out), "--dry-run"])
+        == 0
+    )
+    assert not out.exists()
+    assert main(["batch", str(tmp_path / "x.png"), "--output-dir", str(out)]) == 0
+    assert main(["batch", str(tmp_path / "x.png"), "--output-dir", str(out)]) == 1
+    assert (
+        main(["batch", str(tmp_path / "x.png"), "--output-dir", str(out), "--force"])
+        == 0
+    )
+
+
+def test_batch_recursive_skips_output_and_symlink(tmp_path):
+    source = tmp_path / "images"
+    nested = source / "sub"
+    nested.mkdir(parents=True)
+    Image.new("RGB", (8, 8)).save(nested / "x.png")
+    (source / "loop").symlink_to(source, target_is_directory=True)
+    out = source / "out"
+    args = [
+        "batch",
+        str(source),
+        "--recursive",
+        "--output-dir",
+        str(out),
+        "--format",
+        "svg",
+    ]
+    assert main(args) == 0
+    assert (out / "sub" / "x.svg").exists()
+    assert main([*args, "--force"]) == 0
+    assert len(list(out.rglob("*.svg"))) == 1
+
+
+def test_batch_rejects_symlinked_output_parent(tmp_path):
+    source = tmp_path / "images"
+    nested = source / "sub"
+    nested.mkdir(parents=True)
+    Image.new("RGB", (8, 8)).save(nested / "x.png")
+    output = tmp_path / "output"
+    output.mkdir()
+    external = tmp_path / "external"
+    external.mkdir()
+    (output / "sub").symlink_to(external, target_is_directory=True)
+    assert (
+        main(
+            [
+                "batch",
+                str(source),
+                "--recursive",
+                "--output-dir",
+                str(output),
+                "--format",
+                "svg",
+                "--force",
+            ]
+        )
+        == 1
+    )
+    assert not (external / "x.svg").exists()
+
+
+def test_batch_continue_on_error(tmp_path):
+    (tmp_path / "bad.png").write_bytes(b"not an image")
+    Image.new("RGB", (8, 8)).save(tmp_path / "ok.png")
+    out = tmp_path / "out"
+    assert (
+        main(["batch", str(tmp_path), "--output-dir", str(out), "--continue-on-error"])
+        == 1
+    )
+    assert (out / "ok.png").exists()
+
+
+def test_svg_quadrant_uses_vector_geometry():
+    data = svg([[Cell("▘", (255, 0, 0))]], (0, 0, 0), (255, 255, 255), 0.5)
+    element = ET.fromstring(data)
+    rects = [item for item in element.iter() if item.tag.endswith("rect")]
+    assert len(rects) == 2
+    assert rects[-1].attrib["width"] == "4"
+    assert rects[-1].attrib["height"] == "8"
+    assert not any(item.tag.endswith("text") for item in element.iter())
+
+
+def test_batch_parallel_matches_sequential(tmp_path):
+    source = tmp_path / "input"
+    source.mkdir()
+    for index in range(4):
+        Image.new("RGB", (12, 12), (index * 40, 20, 30)).save(source / f"{index}.png")
+    first = tmp_path / "single"
+    second = tmp_path / "parallel"
+    assert (
+        main(["batch", str(source), "--output-dir", str(first), "--format", "ansi"])
+        == 0
+    )
+    assert (
+        main(
+            [
+                "batch",
+                str(source),
+                "--output-dir",
+                str(second),
+                "--format",
+                "ansi",
+                "--workers",
+                "2",
+            ]
+        )
+        == 0
+    )
+    assert [(p.name, p.read_bytes()) for p in sorted(first.iterdir())] == [
+        (p.name, p.read_bytes()) for p in sorted(second.iterdir())
+    ]
+
+
+def test_png_geometry_and_optional_font(tmp_path, monkeypatch):
+    from PIL import ImageFont
+
+    from ascxconv.export import raster
+
+    drawing = [[Cell("A"), Cell("▘")], [Cell("█", (255, 0, 0))]]
+    assert raster(drawing, (0, 0, 0), (255, 255, 255), 0.5).size == (16, 32)
+    default_font = ImageFont.load_default(size=12)
+    seen = []
+
+    def font(path, size):
+        seen.append((path, size))
+        return default_font
+
+    monkeypatch.setattr(ImageFont, "truetype", font)
+    assert raster(
+        drawing, (0, 0, 0), (255, 255, 255), 0.5, tmp_path / "fake.ttf"
+    ).size == (16, 32)
+    assert seen == [(str(tmp_path / "fake.ttf"), 12)]
+
+
+def test_png_font_requires_png_file(tmp_path):
+    source = tmp_path / "input.png"
+    Image.new("RGB", (8, 8)).save(source)
+    font = tmp_path / "font.ttf"
+    assert main(["convert", str(source), "--png-font", str(font)]) == 1
+    assert (
+        main(
+            [
+                "convert",
+                str(source),
+                "-o",
+                str(tmp_path / "out.svg"),
+                "--png-font",
+                str(font),
+            ]
+        )
+        == 1
+    )
+    assert main(["startup", "preview", str(source), "--png-font", str(font)]) == 1
+    assert (
+        main(
+            [
+                "startup",
+                "preview",
+                str(source),
+                "-o",
+                str(tmp_path / "out.svg"),
+                "--png-font",
+                str(font),
+            ]
+        )
+        == 1
+    )
+
+
+def test_batch_dry_run_validates_render_options(tmp_path):
+    source = tmp_path / "x.png"
+    Image.new("RGB", (8, 8)).save(source)
+    output = tmp_path / "out"
+    assert (
+        main(
+            [
+                "batch",
+                str(source),
+                "--output-dir",
+                str(output),
+                "--dry-run",
+                "--width",
+                "0",
+            ]
+        )
+        == 1
+    )
+    assert (
+        main(
+            [
+                "batch",
+                str(source),
+                "--output-dir",
+                str(output),
+                "--dry-run",
+                "--background",
+                "bad",
+            ]
+        )
+        == 1
+    )
+    assert not output.exists()

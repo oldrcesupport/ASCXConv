@@ -21,3 +21,5 @@ python -m pytest
 `console.exe` از `src/ascxconv/startup/console.cs` ساخته می‌شه. بعد از تغییر کدش، روی ویندوز `scripts/build-viewer.ps1` رو از PowerShell اجرا کن.
 
 برای تغییر آیکون، شکل‌ها رو توی `scripts/build_icon.py` عوض کن و `python scripts/build_icon.py` رو بزن. این دستور SVG، PNG و ICO رو می‌سازه. برای دیدن آیکون تازه توی Explorer دوباره `ascx.exe` رو بساز.
+
+برای تست‌های property-based از Hypothesis در `.[dev]` استفاده می‌شود؛ اجرای `python -m pytest tests/test_properties.py` آفلاین است. برای بنچمارک رندر از `python benchmarks/measure.py` و برای ورودی‌های مصنوعی با بذر ثابت از `python benchmarks/workloads.py` استفاده کن. خروجی SVG را با XML parser و خروجی دسته‌ای را در یک پوشهٔ موقت بررسی کن. تست‌های CLI و Startup فقط مسیرهای موقت را تغییر می‌دهند؛ تست ویندوزی روی میزبان لینوکس اجرا نمی‌شود.
