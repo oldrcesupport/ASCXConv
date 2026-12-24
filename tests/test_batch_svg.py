@@ -1,3 +1,4 @@
+import os
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -271,6 +272,9 @@ def test_batch_dry_run_validates_render_options(tmp_path):
     assert not output.exists()
 
 
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows rejects control characters in filenames"
+)
 def test_batch_escapes_untrusted_filenames(tmp_path, capsys):
     source = tmp_path / "unsafe\x1b[2J.png"
     Image.new("RGB", (8, 8)).save(source)
