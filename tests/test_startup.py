@@ -194,3 +194,215 @@ def test_protected_powershell_uses_fragment(tmp_path, monkeypatch, policy):
     assert main(["startup", "uninstall", "--shell", "powershell", "--apply"]) == 0
     assert not fragment.exists()
     assert profile.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "encoding,bom",
+    [
+        ("utf-32-le", codecs.BOM_UTF32_LE),
+        ("utf-32-be", codecs.BOM_UTF32_BE),
+        ("utf-16-le", codecs.BOM_UTF16_LE),
+        ("utf-16-be", codecs.BOM_UTF16_BE),
+        ("utf-8", codecs.BOM_UTF8),
+    ],
+)
+def test_unicode_profile_roundtrip_with_bom(tmp_path, encoding, bom):
+    path = tmp_path / "profile"
+    original = bom + "echo سلام 🐈\r\n".encode(encoding)
+    path.write_bytes(original)
+    update_profile(profile_change(path, "# hook"), True)
+    update_profile(profile_change(path, None), True)
+    assert path.read_bytes() == original
+
+
+def test_profile_roundtrip_without_trailing_newline(tmp_path):
+    path = tmp_path / "profile"
+    path.write_bytes(b"first command")
+    update_profile(profile_change(path, "# hook"), True)
+    update_profile(profile_change(path, None), True)
+    assert path.read_bytes() == b"first command"
+
+
+def test_profile_roundtrip_with_mixed_newlines(tmp_path):
+    path = tmp_path / "profile"
+    original = b"one\r\ntwo\nthree\r\n\n"
+    path.write_bytes(original)
+    update_profile(profile_change(path, "# hook"), True)
+    update_profile(profile_change(path, None), True)
+    assert path.read_bytes() == original
+
+
+def test_cache_rolls_back_write_failure(tmp_path, monkeypatch):
+    from ascxconv.startup import manager
+
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "old.ansi").write_bytes(b"old")
+    write = manager.atomic_write
+
+    def fail(path, data, **kwargs):
+        if path.name == "new.ansi":
+            raise OSError("full disk")
+        return write(path, data, **kwargs)
+
+    monkeypatch.setattr(manager, "atomic_write", fail)
+    with (
+        pytest.raises(OSError, match="full disk"),
+        update_cache(cache, {"old.ansi": b"changed", "new.ansi": b"new"}),
+    ):
+        pass
+    assert (cache / "old.ansi").read_bytes() == b"old"
+    assert not (cache / "new.ansi").exists()
+
+
+def test_failed_profile_write_restores_cache_and_fragment(tmp_path, monkeypatch):
+    from ascxconv.startup import manager, unix
+
+    root = tmp_path / "config"
+    profile = tmp_path / ".bashrc"
+    profile.write_bytes(b"custom\n")
+    fragment = tmp_path / "fragment.json"
+    original = b'{"old":true}'
+    fragment.write_bytes(original)
+    monkeypatch.setattr(manager, "config_dir", lambda: root)
+    monkeypatch.setattr(unix, "profile", lambda shell: profile)
+    monkeypatch.setattr(
+        manager,
+        "update_profile",
+        lambda *a, **kw: (
+            (_ for _ in ()).throw(OSError("write denied"))
+            if kw.get("report") is False
+            else None
+        ),
+    )
+    # For POSIX the profile follows a cache write, and the old cache must survive.
+    cache = root / "startup" / "bash"
+    cache.mkdir(parents=True)
+    (cache / "small.txt").write_bytes(b"previous")
+    assert (
+        main(["startup", "install", "--text", "ASCX", "--shell", "bash", "--apply"])
+        == 1
+    )
+    assert (cache / "small.txt").read_bytes() == b"previous"
+    assert profile.read_bytes() == b"custom\n"
+    assert fragment.read_bytes() == original
+
+
+def test_cache_rollback_rejects_external_edits(tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    path = cache / "old.ansi"
+    path.write_bytes(b"old")
+    with (
+        pytest.raises(OSError, match="restore"),
+        update_cache(cache, {"old.ansi": b"new"}),
+    ):
+        path.write_bytes(b"external")
+        raise OSError("profile locked")
+    assert path.read_bytes() == b"external"
+
+
+def test_fragment_rollback_after_later_failure(tmp_path):
+    from ascxconv.startup.manager import reversible_fragment
+
+    path = tmp_path / "fragment.json"
+    data = b'{"profiles":[]}'
+    with (
+        pytest.raises(OSError, match="profile denied"),
+        reversible_fragment(path, data, True),
+    ):
+        assert path.read_bytes() == data
+        raise OSError("profile denied")
+    assert not path.exists()
+    path.write_bytes(data)
+    with (
+        pytest.raises(OSError, match="profile denied"),
+        reversible_fragment(path, data, False),
+    ):
+        assert not path.exists()
+        raise OSError("profile denied")
+    assert path.read_bytes() == data
+
+
+def test_fragment_rollback_preserves_external_edit(tmp_path):
+    from ascxconv.startup.manager import reversible_fragment
+
+    path = tmp_path / "fragment.json"
+    with (
+        pytest.raises(OSError, match="Could not restore Windows Terminal"),
+        reversible_fragment(path, b"expected", True),
+    ):
+        path.write_bytes(b"external")
+        raise OSError("profile denied")
+    assert path.read_bytes() == b"external"
+
+
+@pytest.mark.parametrize(
+    "original", [codecs.BOM_UTF32_LE + b"x", codecs.BOM_UTF16_BE + b"\x00", b"\xff"]
+)
+def test_invalid_profile_encoding_is_explicit(tmp_path, original):
+    path = tmp_path / "profile"
+    path.write_bytes(original)
+    if original == b"\xff":
+        # POSIX surrogateescape preserves undecodable existing bytes losslessly.
+        update_profile(profile_change(path, "# hook"), True, report=False)
+        update_profile(profile_change(path, None), True, report=False)
+        assert path.read_bytes() == original
+    else:
+        with pytest.raises(ValueError, match="Cannot decode"):
+            profile_change(path, "# hook")
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_autorun_compensates_later_failure(tmp_path, monkeypatch, installed):
+    from ascxconv.startup.manager import reversible_autorun
+
+    script = tmp_path / "startup.cmd"
+    state = {"installed": installed}
+
+    def autorun(path, *, install, apply):
+        assert path == script and apply
+        state["installed"] = install
+
+    monkeypatch.setattr(windows, "owns_autorun", lambda _: state["installed"])
+    monkeypatch.setattr(windows, "autorun", autorun)
+    with (
+        pytest.raises(OSError, match="later failure"),
+        reversible_autorun(script, not installed),
+    ):
+        assert state["installed"] is not installed
+        raise OSError("later failure")
+    assert state["installed"] is installed
+
+
+def test_cache_rollback_continues_after_unreadable_file(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    first = cache / "first.ansi"
+    second = cache / "second.ansi"
+    first.write_bytes(b"old first")
+    second.write_bytes(b"old second")
+    read = type(second).read_bytes
+
+    def unreadable(path):
+        if path == second:
+            raise PermissionError("cannot read")
+        return read(path)
+
+    with (
+        pytest.raises(OSError, match="Could not restore.*second.ansi"),
+        update_cache(cache, {"first.ansi": b"new", "second.ansi": b"new"}),
+    ):
+        monkeypatch.setattr(type(second), "read_bytes", unreadable)
+        raise OSError("later failure")
+    assert first.read_bytes() == b"old first"
+    assert read(second) == b"new"
+
+
+@pytest.mark.parametrize("original", [b"echo READY\r", b"one\r\ntwo\r", b"one\ntwo\r"])
+def test_profile_roundtrip_with_trailing_bare_carriage_return(tmp_path, original):
+    path = tmp_path / "profile"
+    path.write_bytes(original)
+    update_profile(profile_change(path, "# hook"), True, report=False)
+    update_profile(profile_change(path, None), True, report=False)
+    assert path.read_bytes() == original

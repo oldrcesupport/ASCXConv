@@ -79,10 +79,13 @@ def text_options(parser):
 
 def output_options(parser):
     parser.add_argument(
-        "-o", "--output", type=Path, help="Export as .txt, .ansi, .html, or .png"
+        "-o", "--output", type=Path, help="Export as .txt, .ansi, .html, .png, or .svg"
     )
     parser.add_argument(
         "--force", action="store_true", help="Replace an existing export"
+    )
+    parser.add_argument(
+        "--png-font", type=Path, help="Local TrueType/OpenType font for PNG text glyphs"
     )
 
 
@@ -104,6 +107,21 @@ def parser():
         output_options(sub)
         if name == "logo":
             sub.set_defaults(quality="high")
+    batch = commands.add_parser("batch", help="Render multiple images into a directory")
+    batch.add_argument("inputs", type=Path, nargs="+")
+    batch.add_argument("--output-dir", type=Path, required=True)
+    batch.add_argument(
+        "--format", choices=["txt", "ansi", "html", "png", "svg"], default="png"
+    )
+    batch.add_argument("--recursive", action="store_true")
+    batch.add_argument("--workers", type=int, default=1)
+    batch.add_argument("--dry-run", action="store_true")
+    batch.add_argument("--continue-on-error", action="store_true")
+    batch.add_argument(
+        "--force", action="store_true", help="Overwrite existing exports"
+    )
+    batch.add_argument("--png-font", type=Path, help="Local font for PNG text glyphs")
+    render_options(batch)
     sub = commands.add_parser(
         "text", help="Render a FIGlet banner or shaped raster text"
     )
@@ -254,11 +272,15 @@ def convert(args):
 
     bg = background(args.background)
     validate_bounds(args.width, args.height, args.cell_aspect)
+    if getattr(args, "png_font", None) and not args.output:
+        raise ValueError("--png-font requires PNG output")
     if args.output:
         ext = args.output.suffix.lower()
         if ext not in FORMATS:
-            raise ValueError("Choose a .txt, .ansi, .html, or .png output file")
+            raise ValueError("Choose a .txt, .ansi, .html, .png, or .svg output file")
         check_output_path(args)
+        if getattr(args, "png_font", None) and ext != ".png":
+            raise ValueError("--png-font requires PNG output")
         color = args.color
         if ext == ".txt":
             color = "none"
@@ -272,6 +294,7 @@ def convert(args):
             color,
             cell_aspect=args.cell_aspect,
             force=args.force,
+            font_file=getattr(args, "png_font", None),
         )
         return
     tty = sys.stdout.isatty()
@@ -294,9 +317,177 @@ def convert(args):
         sys.stdout.write(serialize(drawing, color))
 
 
+def _print_safe(message, stream):
+    encoding = stream.encoding or "utf-8"
+    print(message.encode(encoding, "backslashreplace").decode(encoding), file=stream)
+
+
+def batch_convert(args):
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+
+    from PIL import Image
+
+    from .colors import background
+    from .geometry import validate_bounds
+    from .image import FORMATS as IMAGE_FORMATS
+
+    validate_bounds(args.width, args.height, args.cell_aspect)
+    background(args.background)
+    if args.png_font is not None and args.format != "png":
+        raise ValueError("--png-font requires --format png")
+    if not 1 <= args.workers <= 16:
+        raise ValueError("--workers must be between 1 and 16")
+    if not args.output_dir.is_dir() and args.output_dir.exists():
+        raise ValueError("--output-dir must be a directory")
+    suffixes = {
+        suffix.lower()
+        for suffix, image_format in Image.registered_extensions().items()
+        if image_format in IMAGE_FORMATS
+    }
+    target_dir = args.output_dir.resolve()
+    planned = []
+    targets = set()
+    for source in args.inputs:
+        if source.is_symlink():
+            raise ValueError(f"Refusing symlink input: {source}")
+        if source.is_file():
+            candidates = [(source, Path(source.name))]
+        elif source.is_dir():
+            candidates = []
+            iterator = source.rglob("*") if args.recursive else source.iterdir()
+            for file in iterator:
+                if (
+                    file.is_symlink()
+                    or not file.is_file()
+                    or file.suffix.lower() not in suffixes
+                ):
+                    continue
+                if file.resolve().is_relative_to(target_dir):
+                    continue
+                candidates.append((file, file.relative_to(source)))
+        else:
+            raise ValueError(f"Input does not exist: {source}")
+        for file, relative in candidates:
+            if file.suffix.lower() not in suffixes:
+                raise ValueError(f"Unsupported image extension: {file}")
+            output = target_dir / relative.with_suffix("." + args.format)
+            if not output.parent.resolve().is_relative_to(target_dir):
+                raise ValueError(f"Batch output escapes output directory: {output}")
+            key = str(output.resolve()).casefold()
+            if key in targets:
+                raise ValueError(f"Batch output collision: {output}")
+            targets.add(key)
+            if file.resolve() == output.resolve():
+                raise ValueError(f"Batch input would be overwritten: {file}")
+            if args.png_font is not None and args.png_font.resolve() == output:
+                raise ValueError(f"Batch output would overwrite PNG font: {output}")
+            if output.exists() and not args.force and not args.continue_on_error:
+                raise FileExistsError(f"Batch output exists (use --force): {output}")
+            planned.append((file, output))
+    planned.sort(key=lambda item: (str(item[1]).casefold(), str(item[0])))
+    sources = {source.resolve() for source, _ in planned}
+    blocked = []
+    if not args.force and args.continue_on_error:
+        remaining = []
+        for job in planned:
+            (blocked if job[1].exists() else remaining).append(job)
+        planned = remaining
+    for _, output in planned:
+        if output.resolve() in sources:
+            raise ValueError(f"Batch output would overwrite another input: {output}")
+    if not planned and not blocked:
+        raise ValueError("No supported images found")
+    for source, output in blocked:
+        _print_safe(
+            f"ascx batch: {str(source)!r}: Batch output exists (use --force): {str(output)!r}",
+            sys.stderr,
+        )
+    for source, output in planned:
+        _print_safe(f"{str(source)!r} -> {str(output)!r}", sys.stdout)
+    if args.dry_run:
+        print(f"Dry run: {len(planned)} image(s), no files written")
+        return int(bool(blocked))
+
+    def process(source, output):
+        import copy
+
+        job = copy.copy(args)
+        job.input = source
+        job.output = output
+        if not output.parent.resolve().is_relative_to(target_dir):
+            raise ValueError(f"Batch output escapes output directory: {output}")
+        if output.exists() and not args.force:
+            raise FileExistsError(f"Batch output exists (use --force): {output}")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        convert(job)
+
+    failures = []
+    completed = 0
+
+    def collect(source, future):
+        nonlocal completed
+        completed += 1
+        try:
+            future.result()
+        except (OSError, ValueError) as exc:
+            failures.append((source, exc))
+            _print_safe(f"ascx batch: {str(source)!r}: {str(exc)!r}", sys.stderr)
+
+    if args.workers == 1:
+        for source, output in planned:
+            try:
+                process(source, output)
+                completed += 1
+            except (OSError, ValueError) as exc:
+                completed += 1
+                failures.append((source, exc))
+                _print_safe(f"ascx batch: {str(source)!r}: {str(exc)!r}", sys.stderr)
+                if not args.continue_on_error:
+                    break
+    else:
+        with ThreadPoolExecutor(max_workers=args.workers) as pool:
+            pending = {}
+            jobs = iter(planned)
+
+            def submit_next():
+                try:
+                    source, output = next(jobs)
+                except StopIteration:
+                    return False
+                pending[pool.submit(process, source, output)] = source
+                return True
+
+            for _ in range(args.workers):
+                if not submit_next():
+                    break
+            while pending:
+                done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                for future in done:
+                    collect(pending.pop(future), future)
+                if failures and not args.continue_on_error:
+                    continue
+                for _ in done:
+                    submit_next()
+    print(
+        f"Batch: {completed - len(failures)} succeeded, "
+        f"{len(failures) + len(blocked)} failed"
+        + (
+            f", {len(planned) - completed} not attempted"
+            if completed < len(planned)
+            else ""
+        ),
+        file=sys.stderr,
+    )
+    return int(bool(failures or blocked))
+
+
 def check_output_path(args):
     target = args.output.resolve()
-    for source in (getattr(args, "input", None), getattr(args, "font_file", None)):
+    for source in (
+        getattr(args, "input", None),
+        getattr(args, "font_file", None),
+        getattr(args, "png_font", None),
+    ):
         if source is not None and source.resolve() == target:
             raise ValueError("The export path must differ from the input path")
 
@@ -349,6 +540,8 @@ def main(argv=None):
     root = parser()
     args = root.parse_args(argv)
     try:
+        if args.command == "batch":
+            return batch_convert(args)
         if args.command in ("convert", "logo", "text"):
             convert(args)
         elif args.command == "show":
@@ -377,7 +570,7 @@ def main(argv=None):
             pass
         return 1
     except (OSError, ValueError) as exc:
-        print(f"ascx: {str(exc)!r}", file=sys.stderr)
+        _print_safe(f"ascx: {str(exc)!r}", sys.stderr)
         return 1
     except (EOFError, KeyboardInterrupt):
         return 130

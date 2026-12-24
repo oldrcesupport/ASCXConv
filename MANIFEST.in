@@ -1,6 +1,6 @@
 include ascx.spec
 include CONTRIBUTING.md
-include benchmarks/measure.py benchmarks/startup.py
+include benchmarks/measure.py benchmarks/startup.py benchmarks/workloads.py
 include examples/fire.png
 include examples/classic.png examples/fidelity-balanced.png examples/fidelity-high.png
 include examples/fidelity-high.ansi examples/startup-card.png
