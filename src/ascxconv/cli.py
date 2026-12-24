@@ -363,11 +363,11 @@ def batch_convert(args):
             output = target_dir / relative.with_suffix("." + args.format)
             if not output.parent.resolve().is_relative_to(target_dir):
                 raise ValueError(f"Batch output escapes output directory: {output}")
-            key = str(output).casefold()
+            key = str(output.resolve()).casefold()
             if key in targets:
                 raise ValueError(f"Batch output collision: {output}")
             targets.add(key)
-            if file.resolve() == output:
+            if file.resolve() == output.resolve():
                 raise ValueError(f"Batch input would be overwritten: {file}")
             if args.png_font is not None and args.png_font.resolve() == output:
                 raise ValueError(f"Batch output would overwrite PNG font: {output}")
@@ -375,6 +375,10 @@ def batch_convert(args):
                 raise FileExistsError(f"Batch output exists (use --force): {output}")
             planned.append((file, output))
     planned.sort(key=lambda item: (str(item[1]).casefold(), str(item[0])))
+    sources = {source.resolve() for source, _ in planned}
+    for _, output in planned:
+        if output.resolve() in sources:
+            raise ValueError(f"Batch output would overwrite another input: {output}")
     if not planned:
         raise ValueError("No supported images found")
     for source, output in planned:

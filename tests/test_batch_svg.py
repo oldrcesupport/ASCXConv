@@ -284,3 +284,46 @@ def test_batch_escapes_untrusted_filenames(tmp_path, capsys):
     out = capsys.readouterr()
     assert "\x1b" not in out.out + out.err
     assert "\\x1b" in out.err
+
+
+def test_batch_rejects_output_that_overwrites_another_input(tmp_path):
+    source = tmp_path / "images" / "sub"
+    source.mkdir(parents=True)
+    Image.new("RGB", (8, 8), "red").save(source / "a.jpg")
+    out = tmp_path / "out"
+    (out / "sub").mkdir(parents=True)
+    later_input = out / "sub" / "a.png"
+    Image.new("RGB", (8, 8), "blue").save(later_input)
+    original = later_input.read_bytes()
+    assert (
+        main(
+            [
+                "batch",
+                str(source.parent),
+                str(later_input),
+                "--recursive",
+                "--output-dir",
+                str(out),
+                "--force",
+            ]
+        )
+        == 1
+    )
+    assert later_input.read_bytes() == original
+    assert not (out / "a.png").exists()
+
+
+def test_batch_detects_aliased_output_directories(tmp_path):
+    source = tmp_path / "images"
+    for name in ("sub", "alias"):
+        nested = source / name
+        nested.mkdir(parents=True)
+        Image.new("RGB", (8, 8), "red").save(nested / "a.jpg")
+    out = tmp_path / "out"
+    (out / "sub").mkdir(parents=True)
+    (out / "alias").symlink_to(out / "sub", target_is_directory=True)
+    assert (
+        main(["batch", str(source), "--recursive", "--output-dir", str(out), "--force"])
+        == 1
+    )
+    assert not (out / "sub" / "a.png").exists()
