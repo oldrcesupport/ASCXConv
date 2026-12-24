@@ -394,11 +394,11 @@ def batch_convert(args):
         raise ValueError("No supported images found")
     for source, output in blocked:
         print(
-            f"ascx batch: {str(source)!a}: Batch output exists (use --force): {str(output)!a}",
+            f"ascx batch: {str(source)!r}: Batch output exists (use --force): {str(output)!r}",
             file=sys.stderr,
         )
     for source, output in planned:
-        print(f"{str(source)!a} -> {str(output)!a}")
+        print(f"{str(source)!r} -> {str(output)!r}")
     if args.dry_run:
         print(f"Dry run: {len(planned)} image(s), no files written")
         return int(bool(blocked))
@@ -426,7 +426,7 @@ def batch_convert(args):
             future.result()
         except (OSError, ValueError) as exc:
             failures.append((source, exc))
-            print(f"ascx batch: {str(source)!a}: {str(exc)!a}", file=sys.stderr)
+            print(f"ascx batch: {str(source)!r}: {str(exc)!r}", file=sys.stderr)
 
     if args.workers == 1:
         for source, output in planned:
@@ -436,7 +436,7 @@ def batch_convert(args):
             except (OSError, ValueError) as exc:
                 completed += 1
                 failures.append((source, exc))
-                print(f"ascx batch: {str(source)!a}: {str(exc)!a}", file=sys.stderr)
+                print(f"ascx batch: {str(source)!r}: {str(exc)!r}", file=sys.stderr)
                 if not args.continue_on_error:
                     break
     else:
